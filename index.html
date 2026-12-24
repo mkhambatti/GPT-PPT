@@ -178,8 +178,33 @@ function openDB(){return new Promise((ok,no)=>{let r=indexedDB.open('FolioSlides
 function io(method,...args){return new Promise((ok,no)=>{if(!db)return no(Error('Storage unavailable'));let tx=db.transaction('decks',method.startsWith('get')?'readonly':'readwrite'),r=tx.objectStore('decks')[method](...args);tx.oncomplete=()=>ok(r.result);tx.onabort=tx.onerror=()=>no(tx.error)})}
 function saveStatus(msg,ic){el('saveState').innerHTML=I(ic);el('saveState').title=msg;el('saveState').setAttribute('aria-label',msg)}
 function save(now=false){clearTimeout(saveTimer);D.changed=Date.now();saveStatus('Saving locally…','more');if(now)return flush();saveTimer=setTimeout(flush,280)}
-async function flush(){clearTimeout(saveTimer);saveTimer=null;let n=++saveNumber;try{await io('put',cleanDeck(D));localStorage.setItem('folio:last',D.id);if(n===saveNumber)saveStatus('Saved in this browser','cloud');return true}catch{saveStatus('Autosave unavailable. Download your project.','save');return false}}
-async function switchDeck(d){if(saveTimer)await flush();D=d;idx=0;sel=[];z=0;tab='Slide';undo=[];redo=[];pen=false;sorter.hidden=true;closeModal();media.forEach((_,k)=>{if(!k.startsWith('@'))media.delete(k)});await loadImages();render(true);save(true)}
+const temporary=new Map(),pendingWrites=new Map();
+async function flush(){
+ clearTimeout(saveTimer);saveTimer=null;
+ const n=++saveNumber,d=cleanDeck(D),key=d.id;
+ pendingWrites.set(key,n);
+ try{
+  await io('put',d);
+  if(pendingWrites.get(key)!==n)return true;
+  pendingWrites.delete(key);temporary.delete(key);
+  if(n===saveNumber&&key===D.id){
+   try{localStorage.setItem('folio:last',key)}catch{}
+   saveStatus('Saved in this browser','cloud')
+  }
+  return true
+ }catch{
+  if(pendingWrites.get(key)!==n)return false;
+  pendingWrites.delete(key);
+  const first=!temporary.has(key);temporary.set(key,{...d,slides:clone(d.slides)});
+  if(n===saveNumber&&key===D.id){
+   saveStatus('Temporary copy only. Save an editable project before closing.','save');
+   if(first&&undo.length)notify('Autosave unavailable. Export a .folio project before closing.')
+  }
+  return false
+ }
+}
+window.addEventListener('beforeunload',e=>{if(temporary.size&&undo.length){e.preventDefault();e.returnValue=''}});
+async function switchDeck(d){if(saveTimer||pendingWrites.has(D.id))await flush();D={...d,slides:clone(d.slides),assets:{...d.assets}};idx=0;sel=[];z=0;tab='Slide';undo=[];redo=[];pen=false;sorter.hidden=true;closeModal();media.forEach((_,k)=>{if(!k.startsWith('@'))media.delete(k)});await loadImages();render(true);save(true)}
 window.addEventListener('pagehide',()=>{if(saveTimer)flush()});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&saveTimer)flush()});
 function sync(){el('title').value=D.name;el('title').style.width=Math.min(380,Math.max(96,D.name.length*8.6+18))+'px';document.title=D.name+' · Folio Slides';el('count').textContent='Slide '+(idx+1)+' of '+D.slides.length;
@@ -296,7 +321,7 @@ function spread(p){mutate(()=>{let a=selected().sort((a,b)=>a[p]-b[p]),d=p==='x'
 function arrange(k){mutate(()=>{let a=cur().items,list=selected();if(k==='front'||k==='back'){let rest=a.filter(o=>!list.includes(o));cur().items=k==='front'?[...rest,...list]:[...list,...rest]}else{let d=k==='forward'?1:-1;for(let o of d>0?list.reverse():list){let i=a.indexOf(o),j=i+d;if(a[j]&&!list.includes(a[j]))[a[i],a[j]]=[a[j],a[i]]}}})}
 function actionButton(a,t){return B(a,'',t,'primary')}
 function dialog(title,html,btn='',wide=false){hideMenu();shade.hidden=false;modal.className=wide?'wide':'';modal.innerHTML='<div class="row"><h2>'+esc(title)+'</h2>'+ib('close','x','Close')+'</div><div class="modalBody">'+html+'</div>'+(btn?'<div class="modalFoot">'+B('close','','Cancel','border')+btn+'</div>':'');modal.scrollTop=0}
-function closeModal(){shade.hidden=true;modal.innerHTML=''}
+let pendingData=null;function closeModal(){pendingData=null;shade.hidden=true;modal.innerHTML=''}
 function entry(a,i,t,desc){return '<button data-a="'+a+'" class="item">'+I(i)+'<span><strong>'+esc(t)+'</strong><small>'+esc(desc)+'</small></span></button>'}
 function hideMenu(){menu.hidden=true}
 function pop(anchor,rows,custom=false){let r=anchor.getBoundingClientRect?.(),x=r?.left??anchor.clientX,y=r?.bottom+6||anchor.clientY;
@@ -310,18 +335,18 @@ return deck(starters[i],ks.map((k,j)=>{let s=layout(layouts[k],t);s.items.find(o
 function showLayouts(replace){gallery(replace?'Change layout':'Insert slide',layouts.map(k=>[k,layout(k)]),replace?'replaceLayout':'layout',replace?'Text and photos carry over. Extra objects stay on the slide.':'')}
 function replaceLayout(i){let old=cur(),next=layout(layouts[i]),rest=[...old.items];if(i===0){mutate(()=>{old.layout='Blank';old.src='';old.bg=theme()[1]});return}
 for(let o of next.items){let n=rest.findIndex(q=>q.type===o.type);if(n<0)continue;let q=rest.splice(n,1)[0];if(o.type==='text'){o.text=q.text;o.size=Math.min(o.size,q.size*1.25);measure(o);while(o.h>H-o.y&&o.size>16){o.size-=2;measure(o)}}else if(o.type==='image')o.src=q.src;else if(o.data)o.data=q.data}
-mutate(()=>{next.items.push(...rest);next.notes=old.notes;next.transition=old.transition;next.hidden=old.hidden;D.slides[idx]=next;sel=[];tab='Slide'})}
+mutate(()=>{next.items.push(...rest);next.notes=old.notes;next.transition=old.transition;next.hidden=old.hidden;next.delay=old.delay||0;next.speed=old.speed;next.id=old.id;D.slides[idx]=next;sel=[];tab='Slide'})}
 let recents=[];
-async function library(){if(saveTimer)await flush();try{recents=(await io('getAll')).sort((a,b)=>b.changed-a.changed)}catch{recents=[]}
-dialog('My presentations',row(B('new','plus','New presentation','primary'),B('open','folder','Open file','border'))+'<p>Stored in this browser. Export a project to keep a backup or move to another device.</p>'+recents.map((d,i)=>'<div class="flex"><div class="grow">'+entry('recent:'+i,'layout',d.name,d.slides.length+' slides · '+new Date(d.changed).toLocaleString()+(d.id===D.id?' · current':''))+'</div>'+(d.id!==D.id?ib('forget:'+i,'delete','Delete local copy'):'')+'</div>').join(''))}
+async function library(){if(saveTimer)await flush();try{recents=await io('getAll')}catch{recents=[]}recents=[...recents.filter(d=>!temporary.has(d.id)),...temporary.values()].sort((a,b)=>b.changed-a.changed);
+dialog('My presentations',row(B('new','plus','New presentation','primary'),B('open','folder','Open file','border'))+(temporary.size?'<p>Some decks are available only in this tab. Save them as editable projects before closing.</p>':'<p>Stored in this browser. Export a project to keep a backup or move to another device.</p>')+recents.map((d,i)=>'<div class="flex"><div class="grow">'+entry('recent:'+i,'layout',d.name,d.slides.length+' slides · '+new Date(d.changed).toLocaleString()+(d.id===D.id?' · current':'')+(temporary.has(d.id)?' · temporary':''))+'</div>'+(d.id!==D.id?ib('forget:'+i,'delete','Delete local copy'):'')+'</div>').join(''))}
 function images(mode){photoMode=mode;dialog(mode==='bg'?'Slide background':mode==='replace'?'Replace image':'Insert image',B('upload','upload','Choose a file','primary full')+'<p>Choose an image from your device, paste one on the slide, or use a sample.</p><div class="gallery">'+photos.map((src,i)=>'<button class="tile" data-a="photo:'+i+'"><img src="'+src+'" alt="" class="sample">'+bgName[i]+'</button>').join('')+'</div>')}
 function setPhoto(src){closeModal();if(photoMode==='bg')mutate(()=>{Object.assign(cur(),{src,shade:cur().src?cur().shade:0,gradient:false});sel=[];tab='Slide'});else if(photoMode==='replace'&&one())mutate(()=>{one().src=src});else{let im=media.get(src),r=Math.min(820/im.width,520/im.height),w=im.width*r,h=im.height*r;insert(photo(src,(W-w)/2,(H-h)/2,w,h))}photoMode=''}
 function pick(accept,callback,multiple=false){let p=el('picker');p.value='';p.accept=accept;p.multiple=multiple;p.onchange=()=>{if(p.files.length)callback(multiple?[...p.files]:p.files[0])};p.click()}
 async function importPic(file){try{let bmp=await createImageBitmap(file),r=Math.min(1,2560/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');c.width=bmp.width*r;c.height=bmp.height*r;c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close();let id=uid();D.assets[id]=c.toDataURL(file.type==='image/png'?'image/png':'image/jpeg',.92);media.set(id,c);return id}catch{notify('Could not read this image. Try a JPG, PNG or WebP.')}}
 async function readPics(files,album=false){let pics=[];for(let f of files){let id=await importPic(f);if(id)pics.push(id)}if(!pics.length)return;if(album){mutate(()=>{D.slides.splice(idx+1,0,...pics.map(id=>slide('Photo','#111111',[],id)));idx++;sel=[];tab='Slide'},true);notify(pics.length+' photo slides added')}else setPhoto(pics[0])}
-function dataDialog(o){let chart=o.type==='chart';dialog(chart?'Edit chart data':'Edit table','<p>'+(chart?'Enter a label and number per line, separated by a comma.':'Enter one row per line. Separate columns with commas or paste cells from a spreadsheet. The first row is the header.')+'</p><textarea class="entry" id="data" rows="8" spellcheck="false">'+esc(o.data.map(r=>r.join(', ')).join('\n'))+'</textarea><p id="issue"></p>',actionButton('setData','Update '+o.type))}
-function setData(){let o=one(),lines=el('data').value.trim().split(/\r?\n/).filter(l=>l.trim()),a=lines.map(l=>l.split(l.includes('\t')?'\t':',').map(s=>s.trim())),n=Math.max(...a.map(r=>r.length));if(!a.length||a.length>80||n>32){el('issue').textContent='Enter up to 80 rows and 32 columns.';return}
-if(o.type==='chart'){if(a.some(r=>r.length!==2||!r[1]||!isFinite(+r[1])||Math.abs(+r[1])>1e14)){el('issue').textContent='Each line needs a label and a number.';return}a.forEach(r=>r[1]=+r[1])}else a.forEach(r=>{while(r.length<n)r.push('')});closeModal();mutate(()=>o.data=a)}
+function dataDialog(o,isNew=false){pendingData=isNew?o:null;let chart=o.type==='chart';dialog(chart?'Edit chart data':'Edit table','<p>'+(chart?'Enter a label and number per line, separated by a comma.':'Enter one row per line. Separate columns with commas or paste cells from a spreadsheet. The first row is the header.')+'</p><textarea class="entry" id="data" rows="8" spellcheck="false">'+esc(o.data.map(r=>r.join(r.some(v=>String(v).includes(','))?'\t':', ')).join('\n'))+'</textarea><p id="issue"></p>',actionButton('setData',(isNew?'Insert ':'Update ')+o.type))}
+function setData(){let pending=!!pendingData,o=pendingData||one(),lines=el('data').value.split(/\r?\n/).filter(l=>l.trim()),a=lines.map(l=>l.split(l.includes('\t')?'\t':',').map(s=>s.trim())),n=Math.max(...a.map(r=>r.length));if(!a.length||a.length>80||n>32){el('issue').textContent='Enter up to 80 rows and 32 columns.';return}
+if(o.type==='chart'){if(a.some(r=>r.length!==2||!r[1]||!isFinite(+r[1])||Math.abs(+r[1])>1e14)){el('issue').textContent='Each line needs a label and a number.';return}a.forEach(r=>r[1]=+r[1])}else a.forEach(r=>{while(r.length<n)r.push('')});closeModal();if(pending){o.data=a;insert(o)}else mutate(()=>o.data=a)}
 function help(){dialog('Using Folio','<p>Double-click text to edit it. Drag a corner to resize and use the top handle to rotate. Shift-click to select multiple objects. Hold Alt while dragging to ignore alignment guides.</p><p>Drag thumbnails to reorder slides. Right-click a slide or object for more options. Use File to start another presentation or reopen one from this browser.</p>'+[['New slide','⌘ / Ctrl + M'],['Duplicate','⌘ / Ctrl + D'],['Group / ungroup','⌘ / Ctrl + G / Shift + G'],['Undo / redo','⌘ / Ctrl + Z / Shift + Z'],['Save project file','⌘ / Ctrl + S'],['Move selection','Arrow keys · Shift for 10 px'],['Start slideshow','F5 or ⌘ / Ctrl + Enter'],['Present','Space / arrows · Esc to stop'],['Notes / pointer / blackout','N / L / B in slideshow']].map(([a,b])=>row(a,sm(b))+'<hr>').join('')+'<p>Autosave is local to this browser. Download a project before clearing browser data or switching devices. A slideshow file leaves out notes and hidden slides.</p>')}
 
 
@@ -341,7 +366,7 @@ case 'copyDeck':return switchDeck({...clone(D),id:uid(),name:D.name+' copy'});
 case 'library':case 'history':return library();
 case 'recent':return switchDeck(recents[v]);
 case 'forget':return dialog('Delete local copy?','<p>'+esc(recents[v].name)+' will be removed from this browser. Downloaded copies stay on your device.</p>',actionButton('forgetYes:'+v,'Delete'));
-case 'forgetYes':io('delete',recents[v].id).then(library);return;
+case 'forgetYes':{let id=recents[v].id;temporary.delete(id);io('delete',id).catch(()=>{}).then(library);return}
 case 'open':closeModal();return pick('.folio,.pptx,.json',openFile);
 case 'help':return help();
 case 'close':return closeModal();
@@ -354,7 +379,7 @@ case 'upload':return pick('image/jpeg,image/png,image/webp,image/gif',f=>readPic
 case 'shapes':case 'lines':return pop(a,'<div class="options">'+(k==='shapes'?['rect','round','ellipse','triangle','diamond','star','heart','arrow']:['straight','pointer','both','dashed']).map(n=>ib((k==='shapes'?'shape:':'line:')+n,n,({rect:'Rectangle',round:'Rounded rectangle',both:'Double arrow',pointer:'Arrow'})[n]||n)).join('')+'</div>',true);
 case 'shape':return insert(shape(v,486,237,308,246,theme()[3]));
 case 'line':return insert(obj('line',414,350,452,20,{kind:v,color:s.src?'#ffffff':theme()[2],weight:6}));
-case 'table':case 'chart':insert((k==='chart'?chartObj:tableObj)(206,138,868,444));return dataDialog(one());
+case 'table':case 'chart':return dataDialog((k==='chart'?chartObj:tableObj)(206,138,868,444),true);
 case 'setData':return setData();
 case 'video':return pick('video/mp4,video/webm,video/quicktime',f=>addMedia(f,'video'));
 case 'audio':return pick('audio/mpeg,audio/mp4,audio/wav,audio/ogg',f=>addMedia(f,'audio'));
@@ -403,7 +428,7 @@ case 'pointer':laser=!laser;el('laser').hidden=!laser;return controls();case 'cu
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))hideMenu();if(e.target===shade)closeModal();if(editing&&!e.target.closest('.edit')&&e.target.closest('#properties,#tabs'))finish(false,true)});
 document.addEventListener('click',e=>{let btn=e.target.closest('[data-a]'),it=e.target.closest('[data-idx]');if(it){let i=+it.dataset.idx;if(btn){let r=btn.getBoundingClientRect();moveTo(i);return slideMenu({clientX:r.left,clientY:r.bottom})}if(it.classList.contains('gridSlide'))sorter.hidden=true;moveTo(i);return}
 if(btn){e.stopPropagation();hideMenu();action(btn.dataset.a,btn)}});
-document.addEventListener('keydown',e=>{let k=e.key,c=e.ctrlKey||e.metaKey,t=e.target;if(showing){e.preventDefault();if(k==='Escape')stopShow();if([' ','ArrowRight','ArrowDown','Enter','PageDown'].includes(k))advance(1);if(['ArrowLeft','ArrowUp','PageUp','Backspace'].includes(k))advance(-1);if(k==='Home')showAt(0);if(k==='End')showAt(order.length-1);if(k==='l')action('pointer');if(k==='n')action('cue');if(k==='b')blackout();if(k==='f')full();return}
+document.addEventListener('keydown',e=>{let k=e.key,c=e.ctrlKey||e.metaKey,t=e.target;if(showing){e.preventDefault();if(k==='Escape'){stopShow();return}if([' ','ArrowRight','ArrowDown','Enter','PageDown'].includes(k))advance(1);if(['ArrowLeft','ArrowUp','PageUp','Backspace'].includes(k))advance(-1);if(k==='Home')showAt(0);if(k==='End')showAt(order.length-1);if(k==='l')action('pointer');if(k==='n')action('cue');if(k==='b')blackout();if(k==='f')full();return}
 if(k==='Escape'){if(!menu.hidden)hideMenu();else if(!shade.hidden)closeModal();else if(editing)finish(true);else if(!sorter.hidden)action('normal');else{pen=false;choose([]);t.blur()}return}
 if(!shade.hidden)return;
 if(c&&k.toLowerCase()==='s'){e.preventDefault();if(editing)finish();t.blur();action('project');return}
@@ -446,7 +471,7 @@ function stopShow(){clearClips();showing=false;show.hidden=true;screenBox.innerH
 show.onpointermove=e=>{wake();if(laser){el('laser').style.left=e.clientX-7+'px';el('laser').style.top=e.clientY-7+'px'}};
 let touchX=0;screenBox.onpointerdown=e=>{touchX=e.clientX};
 screenBox.onpointerup=e=>{if(Math.abs(e.clientX-touchX)>50){advance(e.clientX>touchX?-1:1);return}
-let r=screenBox.getBoundingClientRect(),f=Math.min(r.width/W,r.height/H),p={x:(e.clientX-r.left-r.width/2)/f+W/2,y:(e.clientY-r.top-r.height/2)/f+H/2};let o=D.slides[order[si]].items.find(o=>validLink(o.link)&&p.x>=o.x&&p.x<o.x+o.w&&p.y>=o.y&&p.y<o.y+o.h);if(o){if(/^http/i.test(o.link))window.open(o.link,'_blank','noopener,noreferrer');else showAt(order.indexOf(+o.link-1));return}
+let r=screenBox.getBoundingClientRect(),f=Math.min(r.width/W,r.height/H),p={x:(e.clientX-r.left-r.width/2)/f+W/2,y:(e.clientY-r.top-r.height/2)/f+H/2};let n=0,targets=D.slides[order[si]].items.filter(o=>{if(o.build)n++;return (!o.build||n<=step)&&validLink(o.link)});let o=targets.reverse().find(o=>{let [dx,dy]=rotate(p.x-o.x-o.w/2,p.y-o.y-o.h/2,-o.rot);return Math.abs(dx)<=o.w/2&&Math.abs(dy)<=o.h/2});if(o){if(/^http/i.test(o.link))window.open(o.link,'_blank','noopener,noreferrer');else{let dest=order.indexOf(+o.link-1);if(dest>=0)showAt(dest);else notify('The linked slide is hidden.')}return}
 if(e.pointerType==='touch')wake();advance(e.clientX<r.width*.12?-1:1)};
 document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&showing)wake()});
 
@@ -495,11 +520,11 @@ slist.forEach((s,i)=>{let n=3+i*3,im=dataBytes(bitmap(s).toDataURL('image/jpeg',
 let xref=size;add('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');for(let v of offsets.slice(1))add(String(v).padStart(10,'0')+' 00000 n \n');add('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF');return new Blob(parts,{type:'application/pdf'})}
 const crcTable=Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=(n&1)?0xedb88320^(n>>>1):n>>>1;return n>>>0});
 function crc32(a){let c=-1;for(let b of a)c=c>>>8^crcTable[(c^b)&255];return (c^-1)>>>0}
-function packZip(files){
+function packZip(files){if(Object.keys(files).length>=65535)throw Error('Too many parts for PowerPoint export');
 let dir=[],chunks=[],off=0,ds=0,numFiles=0;
 function hdr(n,values){let a=new Uint8Array(n),v=new DataView(a.buffer);for(let [pos,value,b=2] of values)b===4?v.setUint32(pos,value,true):v.setUint16(pos,value,true);return a}
 for(let [name,data] of Object.entries(files)){let f=bytes(name),b=bytes(data),n=b.length,crc=crc32(b);let local=hdr(30,[[0,0x04034b50,4],[4,20],[12,33],[14,crc,4],[18,n,4],[22,n,4],[26,f.length]]);let central=hdr(46,[[0,0x02014b50,4],[4,20],[6,20],[14,33],[16,crc,4],[20,n,4],[24,n,4],[28,f.length],[42,off,4]]);chunks.push(local,f,b);dir.push(central,f);off+=30+f.length+n;ds+=46+f.length;numFiles++}
-let end=hdr(22,[[0,0x06054b50,4],[8,numFiles],[10,numFiles],[12,ds,4],[16,off,4]]);return new Blob([...chunks,...dir,end])}
+if(off+ds>4294967200)throw Error('Presentation too large');let end=hdr(22,[[0,0x06054b50,4],[8,numFiles],[10,numFiles],[12,ds,4],[16,off,4]]);return new Blob([...chunks,...dir,end])}
 const XML='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',offns='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pns='http://schemas.openxmlformats.org/presentationml/2006/main',ans='http://schemas.openxmlformats.org/drawingml/2006/main',ns=' xmlns:p="'+pns+'" xmlns:a="'+ans+'" xmlns:r="'+offns+'"';
 const tree='<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>',emptyTree='<p:cSld><p:spTree>'+tree+'</p:spTree></p:cSld>';
 const cmap='<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>',ctPrefix='application/vnd.openxmlformats-officedocument.presentationml.';
@@ -513,15 +538,17 @@ return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="Text '+id+'"/><p:cNvSpPr txBo
 function pptShape(o,id){let k=({round:'roundRect',arrow:'rightArrow',star:'star5'})[o.kind]||o.kind;
 return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="Shape '+id+'"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'+transform(o)+'<a:prstGeom prst="'+k+'"><a:avLst/></a:prstGeom>'+(o.empty?'<a:noFill/>':paintXML(o.color,o.opacity))+'<a:ln w="'+emu(o.weight)+'">'+(o.weight?paintXML(o.stroke,o.opacity):'<a:noFill/>')+'</a:ln></p:spPr></p:sp>'}
 function objBitmap(o){let c=document.createElement('canvas'),r=Math.min(2,2800/Math.max(o.w,o.h)),pad=o.type==='ink'||o.type==='line'?(o.weight||5)*5:0;c.width=Math.ceil((o.w+2*pad)*r);c.height=Math.ceil((o.h+2*pad)*r);c.getContext('2d').scale(r,r);drawObj(c.getContext('2d'),{...o,x:pad,y:pad,rot:0});return [c,{...o,x:o.x-pad,y:o.y-pad,w:o.w+pad*2,h:o.h+pad*2}]}
-async function makePptx(){
+async function makePptx(source=D){
 let files={},types={},pr=[['slideMaster','slideMasters/slideMaster1.xml'],['notesMaster','notesMasters/notesMaster1.xml']],ids='',ni=0;
 function part(path,type,data,links){files['ppt/'+path+'.xml']=XML+data;types['ppt/'+path+'.xml']=ctPrefix+type+'+xml';if(links)files['ppt/'+path.replace(/([^/]+)$/,'_rels/$1.xml.rels')]=rels(links)}
 files['_rels/.rels']=rels([['officeDocument','ppt/presentation.xml']]);
 files['ppt/theme/theme1.xml']=pptTheme();types['ppt/theme/theme1.xml']='application/vnd.openxmlformats-officedocument.theme+xml';
 part('slideMasters/slideMaster1','slideMaster','<p:sldMaster'+ns+'>'+emptyTree+cmap+'<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>',[['slideLayout','../slideLayouts/slideLayout1.xml'],['theme','../theme/theme1.xml']]);
 part('slideLayouts/slideLayout1','slideLayout','<p:sldLayout'+ns+' type="blank" preserve="1">'+emptyTree+'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>',[['slideMaster','../slideMasters/slideMaster1.xml']]);
-part('notesMasters/notesMaster1','notesMaster','<p:notesMaster'+ns+'>'+emptyTree+cmap+'<p:notesStyle/></p:notesMaster>',[['theme','../theme/theme1.xml']]);
-for(let i=0;i<D.slides.length;i++){let s=D.slides[i],n=i+1,links=[['slideLayout','../slideLayouts/slideLayout1.xml'],['notesSlide','../notesSlides/notesSlide'+n+'.xml']],id=1,xml='';
+// PowerPoint for Mac requires a distinct theme part for the notes master.
+files['ppt/theme/theme2.xml']=files['ppt/theme/theme1.xml'];types['ppt/theme/theme2.xml']=types['ppt/theme/theme1.xml'];
+part('notesMasters/notesMaster1','notesMaster','<p:notesMaster'+ns+'>'+emptyTree+cmap+'<p:notesStyle/></p:notesMaster>',[['theme','../theme/theme2.xml']]);
+for(let i=0;i<source.slides.length;i++){let s=source.slides[i],n=i+1,links=[['slideLayout','../slideLayouts/slideLayout1.xml'],['notesSlide','../notesSlides/notesSlide'+n+'.xml']],id=1,xml='';
 pr.push(['slide','slides/slide'+n+'.xml']);ids+='<p:sldId id="'+(256+i)+'" r:id="rId'+pr.length+'"/>';
 function addMedia(c,jpg){let name='media/pic'+(++ni)+(jpg?'.jpg':'.png');files['ppt/'+name]=dataBytes(c.toDataURL(jpg?'image/jpeg':'image/png',.95));links.push(['image','../'+name]);return 'rId'+links.length}
 let bg=paintXML(s.bg);if(s.src){let rid=addMedia(bitmap({...s,items:[]},1920),true);bg='<a:blipFill dpi="0" rotWithShape="1"><a:blip r:embed="'+rid+'"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>'}
@@ -532,28 +559,31 @@ part('slides/slide'+n,'slide','<p:sld'+ns+(s.hidden?' show="0"':'')+'><p:cSld><p
 let noteShape='<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="4114800"/><a:ext cx="5943600" cy="4572000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>'+s.notes.split('\n').map(t=>'<a:p><a:r><a:rPr lang="en-US"/><a:t>'+safeXML(t)+'</a:t></a:r></a:p>').join('')+'</p:txBody></p:sp>';
 part('notesSlides/notesSlide'+n,'notesSlide','<p:notes'+ns+'><p:cSld><p:spTree>'+tree+noteShape+'</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>',[['notesMaster','../notesMasters/notesMaster1.xml'],['slide','../slides/slide'+n+'.xml']]);if(i%5===4)await new Promise(r=>setTimeout(r,0))}
 part('presentation','presentation.main','<p:presentation'+ns+'><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst>'+ids+'</p:sldIdLst><p:sldSz cx="12192000" cy="6858000" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',pr);
-files['[Content_Types].xml']=XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/>'+Object.entries(types).map(([k,v])=>'<Override PartName="/'+k+'" ContentType="'+v+'"/>').join('')+'</Types>';return packZip(files)}
+files['[Content_Types].xml']=XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/>'+Object.entries(types).map(([k,v])=>'<Override PartName="/'+k+'" ContentType="'+v+'"/>').join('')+'</Types>';
+const slideRel=files['ppt/slideMasters/_rels/slideMaster1.xml.rels'],noteRel=files['ppt/notesMasters/_rels/notesMaster1.xml.rels'];
+if(!files['ppt/theme/theme2.xml']||!types['ppt/theme/theme2.xml']||!slideRel.includes('../theme/theme1.xml')||!noteRel.includes('../theme/theme2.xml'))throw Error('Missing independent master themes');
+return packZip(files)}
 
 
 async function unpackZip(file){if(file.size>175000000)throw Error('Large file');let u=new Uint8Array(await file.arrayBuffer()),v=new DataView(u.buffer),n=p=>v.getUint16(p,true),d=p=>v.getUint32(p,true),end=u.length-22;
 while(end>=0&&end>u.length-65558&&d(end)!==0x06054b50)end--;if(end<0||d(end)!==0x06054b50)throw Error('Unreadable package');
 let map=new Map(),total=0,p=d(end+16);
 for(let j=0;j<n(end+10);j++){if(d(p)!==0x02014b50)throw Error('Bad package');let m=n(p+10),len=d(p+20),size=d(p+24),name=dec.decode(u.slice(p+46,p+46+n(p+28))),off=d(p+42),start=off+30+n(off+26)+n(off+28);total+=size;
-if(total>350000000||size>95000000)throw Error('Large presentation');map.set(name,{m,b:u.subarray(start,start+len),size,crc:d(p+16)});p+=46+n(p+28)+n(p+30)+n(p+32)}
-async function get(k){let r=map.get(k);if(!r)return null;if(r.m===0)return r.b;if(r.m!==8)throw Error('Unsupported zip compression');
+if(map.has(name)||d(off)!==0x04034b50||start+len>u.length)throw Error('Invalid presentation entry');if(total>350000000||size>95000000)throw Error('Large presentation');map.set(name,{m,b:u.subarray(start,start+len),size,crc:d(p+16)});p+=46+n(p+28)+n(p+30)+n(p+32)}
+async function get(k){let r=map.get(k);if(!r)return null;if(r.m===0){if(r.size!==r.b.length||crc32(r.b)!==r.crc)throw Error('Corrupt PowerPoint entry');return r.b}if(r.m!==8)throw Error('Unsupported zip compression');
 let reader=new Blob([r.b]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),out=new Uint8Array(r.size),p=0;while(true){let {done,value}=await reader.read();if(done)break;if(p+value.length>out.length){await reader.cancel();throw Error('Bad compressed stream')}out.set(value,p);p+=value.length}if(p!==out.length||crc32(out)!==r.crc)throw Error('Corrupt package');return out}
 return {get,names:[...map.keys()]}}
 const tags=(x,k)=>x?[...x.getElementsByTagNameNS('*',k)]:[],tag=(x,k)=>tags(x,k)[0],attr=(x,k,def='')=>x?.getAttribute(k)??def,child=(x,k)=>[...(x?.children||[])].find(n=>n.localName===k);
 async function parsePptx(file){
 let zip=await unpackZip(file),parser=new DOMParser(),cache=new Map(),imgs=new Map(),out=deck(file.name.replace(/\.pptx$/i,''),[],4);
-async function xml(k){if(cache.has(k))return cache.get(k);let u=await zip.get(k);if(!u)return null;let str=dec.decode(u);if(/<!DOCTYPE/i.test(str))throw Error('Unsupported XML');let doc=parser.parseFromString(str,'application/xml');cache.set(k,doc);return doc}
+async function xml(k){if(cache.has(k))return cache.get(k);let u=await zip.get(k);if(!u)return null;let str=dec.decode(u);if(/<!DOCTYPE/i.test(str))throw Error('Unsupported XML');let doc=parser.parseFromString(str,'application/xml');if(tag(doc,'parsererror'))throw Error('Invalid slide XML');cache.set(k,doc);return doc}
 async function links(path){let dir=path.slice(0,path.lastIndexOf('/')+1),r=await xml(dir+'_rels/'+path.slice(dir.length)+'.rels'),dict=Object.create(null);for(let x of tags(r,'Relationship')){let to=attr(x,'Target');if(attr(x,'TargetMode')==='External'||/^\w+:/.test(to))continue;let parts=[];for(let p of ((to.startsWith('/')?'':dir)+to).split('/')){if(p==='..')parts.pop();else if(p&&p!=='.')parts.push(p)}dict[attr(x,'Id')]=parts.join('/')}return dict}
 async function pic(path){if(!path||!(/\.(?:jpe?g|png|gif|webp)$/i.test(path)))return '';if(imgs.has(path))return imgs.get(path);let u=await zip.get(path);if(!u)return '';let id=uid(),mime=path.split('.').pop().toLowerCase().replace(/^jpg$/,'jpeg');out.assets[id]=await new Promise((ok,no)=>{let r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(new Blob([u],{type:'image/'+mime}))});imgs.set(path,id);return id}
 let path='ppt/presentation.xml',pres=await xml(path),prs=await links(path),sz=tag(pres,'sldSz'),sx=W/(+attr(sz,'cx')||12192000),sy=H/(+attr(sz,'cy')||6858000),fs=sx*12700,themeXML=await xml('ppt/theme/theme1.xml'),colors={tx1:'#141414',tx2:'#303640',bg1:'#ffffff',bg2:'#eeeeee',accent1:'#6345df'};
 for(let v of tag(themeXML,'clrScheme')?.children||[]){let hex=attr(tag(v,'srgbClr'),'val',attr(tag(v,'sysClr'),'lastClr'));if(/^[a-f\d]{6}$/i.test(hex))colors[v.localName]='#'+hex}
 function shadeOf(x,def){let rgb=attr(tag(x,'srgbClr'),'val');return /^[a-f\d]{6}$/i.test(rgb)?'#'+rgb:colors[attr(tag(x,'schemeClr'),'val')]||def}
 const targets=tags(pres,'sldId').map(x=>prs[x.getAttributeNS(offns,'id')||attr(x,'r:id')]).filter(Boolean);if(!targets.length)targets.push(...zip.names.filter(x=>/^ppt\/slides\/slide\d+.xml$/.test(x)).sort((a,b)=>a.localeCompare(b,'en',{numeric:true})));
-for(let target of targets){let doc=await xml(target),rs=await links(target);if(!doc)continue;
+for(let target of targets){let doc=await xml(target),rs=await links(target);if(!doc||!tag(doc,'spTree'))throw Error('Missing slide');
 let s=slide('Imported'),bg=tag(doc,'bg'),layoutPath=Object.values(rs).find(p=>/slideLayouts\//.test(p)),lay=layoutPath?await xml(layoutPath):null;let trans=tag(doc,'transition');s.transition=!trans?'none':tag(trans,'push')?'slide':tag(trans,'wipe')?'wipe':'fade';
 s.hidden=attr(tag(doc,'sld'),'show')==='0';s.bg=shadeOf(bg,'#ffffff');s.src=await pic(rs[attr(tag(bg,'blip'),'r:embed')]);
 const phs=tags(lay,'sp');let fallback=0;
@@ -584,7 +614,7 @@ if(k==='editor')return download(portableApp(null),'Folio.html','text/html');
 if(k==='png')return bitmap(cur()).toBlob(b=>download(b,name+'-'+(idx+1)+'.png','image/png'));
 if(!visible.length&&k!=='pptx')return notify('Unhide a slide before exporting.');
 if(k==='portable'){let d=cleanDeck({...D,id:uid(),slides:visible.map(s=>({...s,notes:'',items:s.items.map(o=>o.link&&/^\d+$/.test(o.link)?{...o,link:String(1+visible.indexOf(D.slides[+o.link-1]))}:o)}))});return download(portableApp(d),name+' - Slideshow.html','text/html')}
-notify('Preparing '+k.toUpperCase()+'…');await new Promise(r=>setTimeout(r,50));if(k==='pdf')download(makePdf(visible),name+'.pdf','application/pdf');else if(k==='pptx')download(await makePptx(),name+'.pptx','application/vnd.openxmlformats-officedocument.presentationml.presentation');notify('Your '+k.toUpperCase()+' is ready.')}catch(err){console.error(err);notify('Export failed. Please save an editable project copy.')}}
+let source={slides:clone(D.slides)};notify('Preparing '+k.toUpperCase()+'…');await new Promise(r=>setTimeout(r,50));if(k==='pdf')download(makePdf(source.slides.filter(s=>!s.hidden)),name+'.pdf','application/pdf');else if(k==='pptx')download(await makePptx(source),name+'.pptx','application/vnd.openxmlformats-officedocument.presentationml.presentation');notify('Your '+k.toUpperCase()+' is ready.')}catch(err){console.error(err);notify('Export failed. Please save an editable project copy.')}}
 function validate(d){
 if(!Array.isArray(d?.slides)||!d.slides.length||d.slides.length>1500||!d.assets||!themes[d.theme])throw Error('Invalid deck');
 for(let [id,src] of Object.entries(d.assets))if(!/^[a-zA-Z0-9_-]+$/.test(id)||!/^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:webm|quicktime|mp4)|audio\/(?:ogg|aac|mpeg|mp4|wav|x-wav));base64,[a-zA-Z0-9+/=]+$/.test(src))throw Error('Bad image');
